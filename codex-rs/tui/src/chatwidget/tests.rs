@@ -2399,7 +2399,6 @@ async fn collab_spawn_end_shows_requested_model_and_effort() {
             call_id: "call-spawn".to_string(),
             sender_thread_id,
             prompt: "Explore the repo".to_string(),
-            spawn_mode: codex_protocol::protocol::AgentSpawnMode::Spawn,
             model: "gpt-5".to_string(),
             reasoning_effort: ReasoningEffortConfig::High,
         }),
@@ -2413,7 +2412,6 @@ async fn collab_spawn_end_shows_requested_model_and_effort() {
             new_agent_nickname: Some("Robie".to_string()),
             new_agent_role: Some("explorer".to_string()),
             prompt: "Explore the repo".to_string(),
-            spawn_mode: codex_protocol::protocol::AgentSpawnMode::Spawn,
             model: "gpt-5".to_string(),
             reasoning_effort: ReasoningEffortConfig::High,
             spawn_mode: codex_protocol::protocol::AgentSpawnMode::Spawn,
@@ -2454,7 +2452,10 @@ async fn subagent_panel_is_not_flushed_into_transcript_history() {
             latest_update_at: Instant::now(),
         }],
     }));
-    chat.on_subagent_panel_updated(Arc::new(SubagentStatusCell::new(Arc::clone(&state), /*animations_enabled*/ true)));
+    chat.on_subagent_panel_updated(Arc::new(SubagentStatusCell::new(
+        Arc::clone(&state),
+        /*animations_enabled*/ true,
+    )));
 
     chat.add_to_history(history_cell::new_error_event("follow-up cell".to_string()));
 
@@ -2500,7 +2501,10 @@ async fn subagent_panel_mounts_while_placeholder_active_cell_exists_snapshot() {
             latest_update_at: Instant::now(),
         }],
     }));
-    chat.on_subagent_panel_updated(Arc::new(SubagentStatusCell::new(Arc::clone(&state), /*animations_enabled*/ false)));
+    chat.on_subagent_panel_updated(Arc::new(SubagentStatusCell::new(
+        Arc::clone(&state),
+        /*animations_enabled*/ false,
+    )));
 
     assert!(
         chat.active_cell
@@ -10880,14 +10884,12 @@ async fn permissions_selection_sends_approvals_reviewer_in_override_turn_context
     );
 
     chat.handle_key_event(KeyEvent::from(KeyCode::Down));
-    #[cfg(target_os = "windows")]
-    chat.handle_key_event(KeyEvent::from(KeyCode::Down));
     let popup = render_bottom_popup(&chat, /*width*/ 120);
     assert!(
         popup
             .lines()
             .any(|line| line.contains("Guardian Approvals") && line.contains('›')),
-        "expected permissions popup to select Guardian Approvals: {popup}"
+        "expected one Down from Default to select Guardian Approvals: {popup}"
     );
     chat.handle_key_event(KeyEvent::from(KeyCode::Enter));
 
