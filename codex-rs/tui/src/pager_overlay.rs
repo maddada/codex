@@ -98,6 +98,7 @@ const KEY_CTRL_D: KeyBinding = key_hint::ctrl(KeyCode::Char('d'));
 const KEY_CTRL_B: KeyBinding = key_hint::ctrl(KeyCode::Char('b'));
 const KEY_CTRL_U: KeyBinding = key_hint::ctrl(KeyCode::Char('u'));
 const KEY_Q: KeyBinding = key_hint::plain(KeyCode::Char('q'));
+const KEY_V: KeyBinding = key_hint::plain(KeyCode::Char('v'));
 const KEY_ESC: KeyBinding = key_hint::plain(KeyCode::Esc);
 const KEY_ENTER: KeyBinding = key_hint::plain(KeyCode::Enter);
 const KEY_CTRL_T: KeyBinding = key_hint::ctrl(KeyCode::Char('t'));
@@ -135,6 +136,7 @@ fn render_key_hints(area: Rect, buf: &mut Buffer, pairs: &[(&[KeyBinding], &str)
 struct PagerView {
     renderables: Vec<Box<dyn Renderable>>,
     scroll_offset: usize,
+    line_scroll_step: usize,
     title: String,
     last_content_height: Option<usize>,
     last_rendered_height: Option<usize>,
@@ -144,9 +146,24 @@ struct PagerView {
 
 impl PagerView {
     fn new(renderables: Vec<Box<dyn Renderable>>, title: String, scroll_offset: usize) -> Self {
+        Self::with_line_scroll_step(
+            renderables,
+            title,
+            scroll_offset,
+            /*line_scroll_step*/ 1,
+        )
+    }
+
+    fn with_line_scroll_step(
+        renderables: Vec<Box<dyn Renderable>>,
+        title: String,
+        scroll_offset: usize,
+        line_scroll_step: usize,
+    ) -> Self {
         Self {
             renderables,
             scroll_offset,
+            line_scroll_step: line_scroll_step.max(1),
             title,
             last_content_height: None,
             last_rendered_height: None,
@@ -261,10 +278,10 @@ impl PagerView {
     fn handle_key_event(&mut self, tui: &mut tui::Tui, key_event: KeyEvent) -> Result<()> {
         match key_event {
             e if KEY_UP.is_press(e) || KEY_K.is_press(e) => {
-                self.scroll_offset = self.scroll_offset.saturating_sub(1);
+                self.scroll_offset = self.scroll_offset.saturating_sub(self.line_scroll_step);
             }
             e if KEY_DOWN.is_press(e) || KEY_J.is_press(e) => {
-                self.scroll_offset = self.scroll_offset.saturating_add(1);
+                self.scroll_offset = self.scroll_offset.saturating_add(self.line_scroll_step);
             }
             e if KEY_PAGE_UP.is_press(e)
                 || KEY_SHIFT_SPACE.is_press(e)
@@ -420,6 +437,16 @@ impl Renderable for CellRenderable {
     }
 }
 
+struct EmptyRenderable;
+
+impl Renderable for EmptyRenderable {
+    fn render(&self, _area: Rect, _buf: &mut Buffer) {}
+
+    fn desired_height(&self, _width: u16) -> u16 {
+        0
+    }
+}
+
 pub(crate) struct TranscriptOverlay {
     /// Pager UI state and the renderables currently displayed.
     ///
@@ -429,6 +456,7 @@ pub(crate) struct TranscriptOverlay {
     /// Committed transcript cells (does not include the live tail).
     cells: Vec<Arc<dyn HistoryCell>>,
     highlight_cell: Option<usize>,
+    verbose: bool,
     /// Cache key for the render-only live tail appended after committed cells.
     live_tail_key: Option<LiveTailKey>,
     is_done: bool,
@@ -450,19 +478,30 @@ struct LiveTailKey {
 }
 
 impl TranscriptOverlay {
+    fn title(verbose: bool) -> String {
+        if verbose {
+            "T R A N S C R I P T  [verbose]".to_string()
+        } else {
+            "T R A N S C R I P T".to_string()
+        }
+    }
+
     /// Creates a transcript overlay for a fixed set of committed cells.
     ///
     /// This overlay does not own the "active cell"; callers may optionally append a live tail via
     /// `sync_live_tail` during draws to reflect in-flight activity.
     pub(crate) fn new(transcript_cells: Vec<Arc<dyn HistoryCell>>) -> Self {
+        let verbose = false;
         Self {
-            view: PagerView::new(
-                Self::render_cells(&transcript_cells, /*highlight_cell*/ None),
-                "T R A N S C R I P T".to_string(),
+            view: PagerView::with_line_scroll_step(
+                Self::render_cells(&transcript_cells, /*highlight_cell*/ None, verbose),
+                Self::title(verbose),
                 usize::MAX,
+                /*line_scroll_step*/ 3,
             ),
             cells: transcript_cells,
             highlight_cell: None,
+            verbose,
             live_tail_key: None,
             is_done: false,
         }
@@ -471,12 +510,17 @@ impl TranscriptOverlay {
     fn render_cells(
         cells: &[Arc<dyn HistoryCell>],
         highlight_cell: Option<usize>,
+        verbose: bool,
     ) -> Vec<Box<dyn Renderable>> {
+        let mut has_visible_prior = false;
         cells
             .iter()
             .enumerate()
-            .flat_map(|(i, c)| {
-                let mut v: Vec<Box<dyn Renderable>> = Vec::new();
+            .map(|(i, c)| {
+                if !verbose && c.transcript_verbose_only() {
+                    return Box::new(EmptyRenderable) as Box<dyn Renderable>;
+                }
+
                 let mut cell_renderable = if c.as_any().is::<UserHistoryCell>() {
                     Box::new(CachedRenderable::new(CellRenderable {
                         cell: c.clone(),
@@ -492,7 +536,7 @@ impl TranscriptOverlay {
                         style: Style::default(),
                     })) as Box<dyn Renderable>
                 };
-                if !c.is_stream_continuation() && i > 0 {
+                if has_visible_prior && !c.is_stream_continuation() {
                     cell_renderable = Box::new(InsetRenderable::new(
                         cell_renderable,
                         Insets::tlbr(
@@ -500,10 +544,16 @@ impl TranscriptOverlay {
                         ),
                     ));
                 }
-                v.push(cell_renderable);
-                v
+                has_visible_prior = true;
+                cell_renderable
             })
             .collect()
+    }
+
+    fn has_visible_cells(&self) -> bool {
+        self.cells
+            .iter()
+            .any(|cell| self.verbose || !cell.transcript_verbose_only())
     }
 
     /// Insert a committed history cell while keeping any cached live tail.
@@ -518,27 +568,10 @@ impl TranscriptOverlay {
     /// insertion to preserve the "follow along" behavior.
     pub(crate) fn insert_cell(&mut self, cell: Arc<dyn HistoryCell>) {
         let follow_bottom = self.view.is_scrolled_to_bottom();
-        let had_prior_cells = !self.cells.is_empty();
         let tail_renderable = self.take_live_tail_renderable();
         self.cells.push(cell);
-        self.view.renderables = Self::render_cells(&self.cells, self.highlight_cell);
+        self.view.renderables = Self::render_cells(&self.cells, self.highlight_cell, self.verbose);
         if let Some(tail) = tail_renderable {
-            let tail = if !had_prior_cells
-                && self
-                    .live_tail_key
-                    .is_some_and(|key| !key.is_stream_continuation)
-            {
-                // The tail was rendered as the only entry, so it lacks a top
-                // inset; add one now that it follows a committed cell.
-                Box::new(InsetRenderable::new(
-                    tail,
-                    Insets::tlbr(
-                        /*top*/ 1, /*left*/ 0, /*bottom*/ 0, /*right*/ 0,
-                    ),
-                )) as Box<dyn Renderable>
-            } else {
-                tail
-            };
             self.view.renderables.push(tail);
         }
         if follow_bottom {
@@ -584,11 +617,13 @@ impl TranscriptOverlay {
         active_key: Option<ActiveCellTranscriptKey>,
         compute_lines: impl FnOnce(u16) -> Option<Vec<Line<'static>>>,
     ) {
-        let next_key = active_key.map(|key| LiveTailKey {
-            width,
-            revision: key.revision,
-            is_stream_continuation: key.is_stream_continuation,
-            animation_tick: key.animation_tick,
+        let next_key = active_key.and_then(|key| {
+            (!key.verbose_only || self.verbose).then_some(LiveTailKey {
+                width,
+                revision: key.revision,
+                is_stream_continuation: key.is_stream_continuation,
+                animation_tick: key.animation_tick,
+            })
         });
 
         if self.live_tail_key == next_key {
@@ -604,7 +639,7 @@ impl TranscriptOverlay {
             if !lines.is_empty() {
                 self.view.renderables.push(Self::live_tail_renderable(
                     lines,
-                    !self.cells.is_empty(),
+                    self.has_visible_cells(),
                     key.is_stream_continuation,
                 ));
             }
@@ -632,9 +667,21 @@ impl TranscriptOverlay {
 
     fn rebuild_renderables(&mut self) {
         let tail_renderable = self.take_live_tail_renderable();
-        self.view.renderables = Self::render_cells(&self.cells, self.highlight_cell);
+        self.view.renderables = Self::render_cells(&self.cells, self.highlight_cell, self.verbose);
         if let Some(tail) = tail_renderable {
             self.view.renderables.push(tail);
+        }
+    }
+
+    fn toggle_verbose(&mut self) {
+        let follow_bottom = self.view.is_scrolled_to_bottom();
+        self.take_live_tail_renderable();
+        self.live_tail_key = None;
+        self.verbose = !self.verbose;
+        self.view.title = Self::title(self.verbose);
+        self.rebuild_renderables();
+        if follow_bottom {
+            self.view.scroll_offset = usize::MAX;
         }
     }
 
@@ -670,7 +717,8 @@ impl TranscriptOverlay {
         let line2 = Rect::new(area.x, area.y.saturating_add(1), area.width, 1);
         render_key_hints(line1, buf, PAGER_KEY_HINTS);
 
-        let mut pairs: Vec<(&[KeyBinding], &str)> = vec![(&[KEY_Q], "to quit")];
+        let mut pairs: Vec<(&[KeyBinding], &str)> =
+            vec![(&[KEY_Q], "to quit"), (&[KEY_V], "to toggle verbose")];
         if self.highlight_cell.is_some() {
             pairs.push((&[KEY_ESC, KEY_LEFT], "to edit prev"));
             pairs.push((&[KEY_RIGHT], "to edit next"));
@@ -696,6 +744,10 @@ impl TranscriptOverlay {
             TuiEvent::Key(key_event) => match key_event {
                 e if KEY_Q.is_press(e) || KEY_CTRL_C.is_press(e) || KEY_CTRL_T.is_press(e) => {
                     self.is_done = true;
+                    Ok(())
+                }
+                e if KEY_V.is_press(e) => {
+                    self.toggle_verbose();
                     Ok(())
                 }
                 other => self.view.handle_key_event(tui, other),
@@ -909,6 +961,22 @@ mod tests {
     }
 
     #[test]
+    fn transcript_overlay_uses_three_line_scroll_step() {
+        let overlay = TranscriptOverlay::new(vec![Arc::new(TestCell {
+            lines: vec![Line::from("alpha")],
+        })]);
+
+        assert_eq!(overlay.view.line_scroll_step, 3);
+    }
+
+    #[test]
+    fn static_overlay_keeps_single_line_scroll_step() {
+        let overlay = StaticOverlay::with_title(vec![Line::from("alpha")], "S T A T I C".into());
+
+        assert_eq!(overlay.view.line_scroll_step, 1);
+    }
+
+    #[test]
     fn transcript_overlay_renders_live_tail() {
         let mut overlay = TranscriptOverlay::new(vec![Arc::new(TestCell {
             lines: vec![Line::from("alpha")],
@@ -919,6 +987,7 @@ mod tests {
                 revision: 1,
                 is_stream_continuation: false,
                 animation_tick: None,
+                verbose_only: false,
             }),
             |_| Some(vec![Line::from("tail")]),
         );
@@ -940,6 +1009,7 @@ mod tests {
             revision: 1,
             is_stream_continuation: false,
             animation_tick: None,
+            verbose_only: false,
         };
 
         overlay.sync_live_tail(/*width*/ 40, Some(key), |_| {
@@ -1028,6 +1098,7 @@ mod tests {
         cells.push(exec_cell);
 
         let mut overlay = TranscriptOverlay::new(cells);
+        overlay.toggle_verbose();
         let area = Rect::new(0, 0, 80, 12);
         let mut buf = Buffer::empty(area);
 
@@ -1037,6 +1108,103 @@ mod tests {
 
         let snapshot = buffer_to_text(&buf, area);
         assert_snapshot!("transcript_overlay_apply_patch_scroll_vt100", snapshot);
+    }
+
+    #[test]
+    fn transcript_overlay_hides_verbose_only_cells_by_default() {
+        let cwd = PathBuf::from("/repo");
+        let mut patch_changes = HashMap::new();
+        patch_changes.insert(
+            PathBuf::from("foo.txt"),
+            FileChange::Add {
+                content: "hello\n".to_string(),
+            },
+        );
+
+        let mut overlay = TranscriptOverlay::new(vec![
+            Arc::new(TestCell {
+                lines: vec![Line::from("user")],
+            }),
+            Arc::new(new_patch_event(patch_changes, &cwd)),
+            Arc::new(TestCell {
+                lines: vec![Line::from("assistant")],
+            }),
+        ]);
+
+        let area = Rect::new(0, 0, 100, 10);
+        let mut buf = Buffer::empty(area);
+        overlay.render(area, &mut buf);
+
+        let rendered = buffer_to_text(&buf, area);
+        assert!(rendered.contains("user"));
+        assert!(rendered.contains("assistant"));
+        assert!(
+            !rendered.contains("Added foo.txt"),
+            "expected verbose-only patch summary to be hidden, got: {rendered}"
+        );
+    }
+
+    #[test]
+    fn transcript_overlay_toggle_verbose_shows_verbose_only_cells() {
+        let cwd = PathBuf::from("/repo");
+        let mut patch_changes = HashMap::new();
+        patch_changes.insert(
+            PathBuf::from("foo.txt"),
+            FileChange::Add {
+                content: "hello\n".to_string(),
+            },
+        );
+
+        let mut overlay = TranscriptOverlay::new(vec![
+            Arc::new(TestCell {
+                lines: vec![Line::from("assistant")],
+            }),
+            Arc::new(new_patch_event(patch_changes, &cwd)),
+        ]);
+        overlay.toggle_verbose();
+
+        let area = Rect::new(0, 0, 100, 10);
+        let mut buf = Buffer::empty(area);
+        overlay.render(area, &mut buf);
+
+        let rendered = buffer_to_text(&buf, area);
+        assert!(rendered.contains("[verbose]"));
+        assert!(rendered.contains("Added foo.txt"));
+    }
+
+    #[test]
+    fn transcript_overlay_hides_verbose_only_live_tail_until_toggled() {
+        let mut overlay = TranscriptOverlay::new(vec![Arc::new(TestCell {
+            lines: vec![Line::from("alpha")],
+        })]);
+        let key = ActiveCellTranscriptKey {
+            revision: 1,
+            is_stream_continuation: false,
+            animation_tick: None,
+            verbose_only: true,
+        };
+        overlay.sync_live_tail(
+            /*width*/ 40,
+            Some(key),
+            |_| Some(vec![Line::from("tail")]),
+        );
+
+        let area = Rect::new(0, 0, 80, 10);
+        let mut buf = Buffer::empty(area);
+        overlay.render(area, &mut buf);
+        let rendered = buffer_to_text(&buf, area);
+        assert!(!rendered.contains("tail"));
+
+        overlay.toggle_verbose();
+        overlay.sync_live_tail(
+            /*width*/ 40,
+            Some(key),
+            |_| Some(vec![Line::from("tail")]),
+        );
+        let mut verbose_buf = Buffer::empty(area);
+        overlay.render(area, &mut verbose_buf);
+        let verbose_rendered = buffer_to_text(&verbose_buf, area);
+        assert!(verbose_rendered.contains("tail"));
     }
 
     #[test]

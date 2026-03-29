@@ -175,6 +175,14 @@ pub(crate) trait HistoryCell: std::fmt::Debug + Send + Sync + Any {
     fn transcript_animation_tick(&self) -> Option<u64> {
         None
     }
+
+    /// Returns `true` when this cell should only appear in transcript verbose mode.
+    ///
+    /// The default transcript view is intended to focus on chat and reasoning, while verbose mode
+    /// reveals tool and file activity.
+    fn transcript_verbose_only(&self) -> bool {
+        false
+    }
 }
 
 impl Renderable for Box<dyn HistoryCell> {
@@ -643,6 +651,10 @@ impl HistoryCell for UnifiedExecInteractionCell {
         out.extend(input_wrapped);
         out
     }
+
+    fn transcript_verbose_only(&self) -> bool {
+        true
+    }
 }
 
 pub(crate) fn new_unified_exec_interaction(
@@ -776,6 +788,10 @@ impl HistoryCell for UnifiedExecProcessesCell {
 
     fn desired_height(&self, width: u16) -> u16 {
         self.display_lines(width).len() as u16
+    }
+
+    fn transcript_verbose_only(&self) -> bool {
+        true
     }
 }
 
@@ -989,6 +1005,10 @@ impl HistoryCell for PatchHistoryCell {
     fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
         create_diff_summary(&self.changes, &self.cwd, width as usize)
     }
+
+    fn transcript_verbose_only(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug)]
@@ -998,6 +1018,10 @@ struct CompletedMcpToolCallWithImageOutput {
 impl HistoryCell for CompletedMcpToolCallWithImageOutput {
     fn display_lines(&self, _width: u16) -> Vec<Line<'static>> {
         vec!["tool result (image output)".into()]
+    }
+
+    fn transcript_verbose_only(&self) -> bool {
+        true
     }
 }
 
@@ -1588,6 +1612,10 @@ impl HistoryCell for McpToolCallCell {
         }
         Some((self.start_time.elapsed().as_millis() / 50) as u64)
     }
+
+    fn transcript_verbose_only(&self) -> bool {
+        true
+    }
 }
 
 pub(crate) fn new_active_mcp_tool_call(
@@ -1662,6 +1690,10 @@ impl HistoryCell for WebSearchCell {
             Line::from(vec![header.bold(), " ".into(), detail.into()]).into()
         };
         PrefixedWrappedHistoryCell::new(text, vec![bullet, " ".into()], "  ").display_lines(width)
+    }
+
+    fn transcript_verbose_only(&self) -> bool {
+        true
     }
 }
 

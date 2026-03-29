@@ -994,6 +994,8 @@ pub(crate) struct ActiveCellTranscriptKey {
     /// are unchanged, which is how shimmer/spinner visuals can animate in the overlay without any
     /// underlying data change.
     pub(crate) animation_tick: Option<u64>,
+    /// Whether the active cell is hidden unless the transcript overlay is in verbose mode.
+    pub(crate) verbose_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -10793,6 +10795,7 @@ impl ChatWidget {
             revision: self.active_cell_revision,
             is_stream_continuation: cell.is_stream_continuation(),
             animation_tick: cell.transcript_animation_tick(),
+            verbose_only: cell.transcript_verbose_only(),
         })
     }
 

@@ -247,6 +247,10 @@ impl HistoryCell for ExecCell {
         }
         lines
     }
+
+    fn transcript_verbose_only(&self) -> bool {
+        true
+    }
 }
 
 impl ExecCell {
