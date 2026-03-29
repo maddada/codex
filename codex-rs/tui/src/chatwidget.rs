@@ -4548,10 +4548,10 @@ impl ChatWidget {
         self.had_work_activity = true;
     }
 
-<<<<<<< HEAD
     pub(crate) fn new_with_app_event(common: ChatWidgetInit) -> Self {
         Self::new_with_op_target(common, CodexOpTarget::AppEvent)
-=======
+    }
+
     pub(crate) fn new(common: ChatWidgetInit, thread_manager: Arc<ThreadManager>) -> Self {
         let ChatWidgetInit {
             config,
@@ -4890,9 +4890,7 @@ impl ChatWidget {
             show_welcome_banner: is_first_run,
             startup_tooltip_override,
             suppress_session_configured_redraw: false,
-<<<<<<< HEAD
             suppress_initial_user_message_submit: false,
-=======
             pending_notification: None,
             quit_shortcut_expires_at: None,
             quit_shortcut_key: None,
